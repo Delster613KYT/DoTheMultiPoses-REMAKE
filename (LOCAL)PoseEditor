@@ -1,0 +1,412 @@
+
+-- UNISCRIPT POSE EDITOR v3.0
+-- R6 / R15 | Multi-Joint | Undo/Redo
+-- LocalScript in StarterPlayerScripts
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+
+local joints = {
+    LeftArm = {r15={"UpperTorso","LeftShoulder"},r6={"Torso","Left Shoulder"}},
+    RightArm = {r15={"UpperTorso","RightShoulder"},r6={"Torso","Right Shoulder"}},
+    LeftLeg = {r15={"LowerTorso","LeftHip"},r6={"Torso","Left Hip"}},
+    RightLeg = {r15={"LowerTorso","RightHip"},r6={"Torso","Right Hip"}},
+    Head = {r15={"UpperTorso","Neck"},r6={"Torso","Neck"}},
+    Torso = {r15={"LowerTorso","Root"},r6={"HumanoidRootPart","RootJoint"}}
+}
+
+local character, humanoid
+local selected = "LeftArm"
+local angles = {}
+local saved = {}
+local undoStack, redoStack = {}, {}
+local gui, panel
+local enabled = true
+local applying = false
+
+local function zero()
+    return {X=0,Y=0,Z=0}
+end
+
+for name in pairs(joints) do
+    angles[name] = zero()
+end
+
+angles.LeftArm.X = -3
+
+local function getMotor(name)
+    if not character or not humanoid then return end
+    local info = joints[name]
+    local data = humanoid.RigType == Enum.HumanoidRigType.R15
+        and info.r15 or info.r6
+
+    local parent = character:FindFirstChild(data[1])
+    return parent and parent:FindFirstChild(data[2])
+end
+
+local function makeCFrame(a)
+    return CFrame.Angles(
+        math.rad(a.X),
+        math.rad(a.Y),
+        math.rad(a.Z)
+    )
+end
+
+local function snapshot()
+    local copy = {}
+    for name,a in pairs(angles) do
+        copy[name] = {X=a.X,Y=a.Y,Z=a.Z}
+    end
+    return copy
+end
+
+local function restore(data)
+    for name,a in pairs(data) do
+        angles[name] = {X=a.X,Y=a.Y,Z=a.Z}
+    end
+end
+
+local function remember()
+    table.insert(undoStack,snapshot())
+    if #undoStack > 30 then
+        table.remove(undoStack,1)
+    end
+    redoStack = {}
+end
+
+local function applyAll()
+    if not enabled or not character then return end
+    applying = true
+
+    for name,a in pairs(angles) do
+        local motor = getMotor(name)
+        if motor then
+            motor.Transform = makeCFrame(a)
+        end
+    end
+
+    applying = false
+end
+
+local function setAngle(axis,value)
+    remember()
+    angles[selected][axis] = math.clamp(value,-180,180)
+    applyAll()
+end
+
+local function undo()
+    if #undoStack == 0 then return end
+    table.insert(redoStack,snapshot())
+    restore(table.remove(undoStack))
+    applyAll()
+end
+
+local function redo()
+    if #redoStack == 0 then return end
+    table.insert(undoStack,snapshot())
+    restore(table.remove(redoStack))
+    applyAll()
+end
+
+local function save(name)
+    saved[name] = snapshot()
+end
+
+local function load(name)
+    if not saved[name] then return end
+    remember()
+    restore(saved[name])
+    applyAll()
+end
+
+local function characterAdded(char)
+    character = char
+    humanoid = char:WaitForChild("Humanoid")
+    task.wait(1)
+    applyAll()
+end
+
+if player.Character then
+    characterAdded(player.Character)
+end
+player.CharacterAdded:Connect(characterAdded)
+
+-- GUI helpers
+gui = Instance.new("ScreenGui")
+gui.Name = "UniScriptPoseEditor"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function new(class,props,parent)
+    local obj = Instance.new(class)
+    for k,v in pairs(props) do
+        obj[k] = v
+    end
+    obj.Parent = parent
+    return obj
+end
+
+local function corner(obj)
+    new("UICorner",{CornerRadius=UDim.new(0,8)},obj)
+end
+
+panel = new("Frame",{
+    Size=UDim2.fromOffset(340,530),
+    Position=UDim2.new(0,20,0.5,-265),
+    BackgroundColor3=Color3.fromRGB(25,28,38),
+    BorderSizePixel=0
+},gui)
+corner(panel)
+
+local header = new("TextLabel",{
+    Size=UDim2.new(1,-90,0,42),
+    Position=UDim2.fromOffset(12,0),
+    BackgroundTransparency=1,
+    Text="UNISCRIPT • POSE EDITOR 3.0",
+    TextColor3=Color3.new(1,1,1),
+    Font=Enum.Font.GothamBold,
+    TextSize=13,
+    TextXAlignment=Enum.TextXAlignment.Left
+},panel)
+
+local function button(parent,text,x,y,w,callback)
+    local b = new("TextButton",{
+        Size=UDim2.fromOffset(w,32),
+        Position=UDim2.fromOffset(x,y),
+        Text=text,
+        TextColor3=Color3.new(1,1,1),
+        BackgroundColor3=Color3.fromRGB(53,77,112),
+        Font=Enum.Font.GothamBold,
+        TextSize=11
+    },parent)
+    corner(b)
+    b.Activated:Connect(callback)
+    return b
+end
+
+local function label(parent,text,x,y,w)
+    return new("TextLabel",{
+        Size=UDim2.fromOffset(w,23),
+        Position=UDim2.fromOffset(x,y),
+        BackgroundTransparency=1,
+        Text=text,
+        TextColor3=Color3.fromRGB(220,225,235),
+        Font=Enum.Font.GothamMedium,
+        TextSize=12,
+        TextXAlignment=Enum.TextXAlignment.Left
+    },parent)
+end
+
+local hidden = false
+local toggle = button(panel,"—",292,5,36,function()
+    hidden = not hidden
+    for _,v in ipairs(panel:GetChildren()) do
+        if v ~= header and v ~= toggle then
+            v.Visible = not hidden
+        end
+    end
+    panel.Size = hidden and UDim2.fromOffset(340,45)
+        or UDim2.fromOffset(340,530)
+    toggle.Text = hidden and "+" or "—"
+end)
+
+local open = button(gui,"POSE EDITOR",15,100,120,function()
+    panel.Visible = true
+    open.Visible = false
+end)
+open.Visible = false
+
+local close = button(panel,"X",250,5,35,function()
+    panel.Visible = false
+    open.Visible = true
+end)
+
+label(panel,"SELECT JOINT",12,48,150)
+
+local names = {"LeftArm","RightArm","LeftLeg","RightLeg","Head","Torso"}
+local jointIndex = 1
+
+local jointButton = button(panel,"LeftArm ▼",12,73,316,function()
+    jointIndex = jointIndex % #names + 1
+    selected = names[jointIndex]
+    jointButton.Text = selected .. " ▼"
+    refresh()
+end)
+
+local fields = {}
+local sliders = {}
+
+local function refresh()
+    for _,axis in ipairs({"X","Y","Z"}) do
+        fields[axis].Text = tostring(angles[selected][axis])
+        sliders[axis].Value = angles[selected][axis]
+    end
+end
+
+label(panel,"ROTATION • DEGREES",12,115,200)
+
+for i,axis in ipairs({"X","Y","Z"}) do
+    local y = 145 + (i-1)*76
+
+    label(panel,axis,12,y,40)
+
+    fields[axis] = new("TextBox",{
+        Size=UDim2.fromOffset(65,28),
+        Position=UDim2.fromOffset(260,y),
+        BackgroundColor3=Color3.fromRGB(45,50,63),
+        TextColor3=Color3.new(1,1,1),
+        Text=tostring(angles[selected][axis]),
+        ClearTextOnFocus=false,
+        Font=Enum.Font.Gotham,
+        TextSize=12
+    },panel)
+    corner(fields[axis])
+
+    sliders[axis] = new("Frame",{
+        Size=UDim2.fromOffset(235,8),
+        Position=UDim2.fromOffset(12,y+37),
+        BackgroundColor3=Color3.fromRGB(55,60,75),
+        BorderSizePixel=0
+    },panel)
+    corner(sliders[axis])
+
+    local fill = new("Frame",{
+        Size=UDim2.new((angles[selected][axis]+180)/360,0,1,0),
+        BackgroundColor3=Color3.fromRGB(65,145,220),
+        BorderSizePixel=0
+    },sliders[axis])
+    corner(fill)
+    sliders[axis].Value = angles[selected][axis]
+    sliders[axis].Fill = fill
+
+    local dragging = false
+
+    local function updateFromX(x)
+        local width = sliders[axis].AbsoluteSize.X
+        local relative = math.clamp(
+            (x-sliders[axis].AbsolutePosition.X)/width,0,1
+        )
+        local value = math.floor(relative*360-180)
+        remember()
+        angles[selected][axis] = value
+        fields[axis].Text = tostring(value)
+        fill.Size = UDim2.new(relative,0,1,0)
+        applyAll()
+    end
+
+    sliders[axis].InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromX(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (
+            input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch
+        ) then
+            updateFromX(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    fields[axis].FocusLost:Connect(function()
+        local value = tonumber(fields[axis].Text)
+        if value then
+            setAngle(axis,value)
+        end
+        refresh()
+    end)
+end
+
+label(panel,"PRESETS",12,378,100)
+
+button(panel,"X-Sit",12,405,72,function()
+    remember()
+    selected = "LeftArm"
+    angles.LeftArm = {X=-3,Y=0,Z=90}
+    jointIndex = 1
+    jointButton.Text = selected .. " ▼"
+    refresh()
+    applyAll()
+end)
+
+button(panel,"Wave",91,405,72,function()
+    remember()
+    selected = "LeftArm"
+    angles.LeftArm = {X=0,Y=0,Z=-65}
+    jointIndex = 1
+    jointButton.Text = selected .. " ▼"
+    refresh()
+    applyAll()
+end)
+
+button(panel,"T-Pose",170,405,72,function()
+    remember()
+    for name in pairs(angles) do
+        angles[name] = zero()
+    end
+    angles.LeftArm.Z = 90
+    angles.RightArm.Z = -90
+    selected = "LeftArm"
+    jointIndex = 1
+    jointButton.Text = selected .. " ▼"
+    refresh()
+    applyAll()
+end)
+
+button(panel,"Relaxed",249,405,77,function()
+    remember()
+    selected = "LeftArm"
+    angles.LeftArm = {X=15,Y=0,Z=0}
+    jointIndex = 1
+    jointButton.Text = selected .. " ▼"
+    refresh()
+    applyAll()
+end)
+
+button(panel,"UNDO",12,449,72,undo)
+button(panel,"REDO",91,449,72,redo)
+button(panel,"RESET ALL",170,449,72,function()
+    remember()
+    for name in pairs(angles) do
+        angles[name] = zero()
+    end
+    refresh()
+    applyAll()
+end)
+
+button(panel,"SAVE",249,449,77,function()
+    save("Custom")
+    print("Saved Custom pose")
+end)
+
+button(panel,"LOAD CUSTOM",12,490,150,function()
+    load("Custom")
+    refresh()
+end)
+
+button(panel,"CLOSE",170,490,156,function()
+    panel.Visible = false
+    open.Visible = true
+end)
+
+-- Reapply after the Animator evaluates its animations.
+RunService.PreSimulation:Connect(function()
+    if enabled and character and humanoid then
+        applyAll()
+    end
+end)
+
+print("UniScript Pose Editor v3.0 loaded")
